@@ -10,7 +10,7 @@ const Duration cookLong = Duration(seconds: 3);
 final List<Map<String, String>> ingredientCatalog = [
   {'id': 'Mì', 'icon': '🍜'},
   {'id': 'Trứng', 'icon': '🥚'},
-  {'id': 'Thịt', 'icon': '🍖'},
+  {'id': 'Heo quay', 'icon': '🍖'},
   {'id': 'Rau', 'icon': '🥬'},
   {'id': 'Tôm', 'icon': '🍤'},
   {'id': 'Cà rốt', 'icon': '🥕'},
@@ -21,15 +21,42 @@ final List<Map<String, String>> ingredientCatalog = [
   {'id': 'Trà', 'icon': '🍵'},
   {'id': 'Đào ngâm', 'icon': '🍑'},
   {'id': 'Phở', 'icon': '🍜'},
+  {'id': 'Bơ', 'icon': '🧈'},
+  {'id': 'Thịt bò', 'icon': '🥩'},
+  {'id': 'Bột mì', 'icon': '🌾'},
 ];
 
 // Danh sách công thức
 final List<Recipe> recipesPool = [
   Recipe(
-    name: 'Phở Bò',
-    ingredients: ['Phở', 'Thịt', 'Rau'],
+    name: 'Tôm sốt bơ',
+    ingredients: ['Tôm', 'Bơ'],
     cookTime: cookLong,
     score: 12,
+  ),
+  Recipe(
+    name: 'Bánh mì heo quay',
+    ingredients: ['Heo quay', 'Bánh mì', 'Rau', 'Bơ'],
+    cookTime: cookLong,
+    score: 12,
+  ),
+   Recipe(
+    name: 'Bánh trứng',
+    ingredients: ['Bột mì', 'Trứng', 'Sữa'],
+    cookTime: cookLong,
+    score: 11,
+  ),
+  Recipe(
+    name: 'Hamburger',
+    ingredients: ['Bánh mì', 'Thịt bò', 'Tôm', 'Rau'],
+    cookTime: cookLong,
+    score: 12,
+  ),
+  Recipe(
+    name: 'Phở Bò',
+    ingredients: ['Phở', 'Thịt bò', 'Rau'],
+    cookTime: cookLong,
+    score: 10,
   ),
   Recipe(
     name: 'Cơm Chiên Trứng',

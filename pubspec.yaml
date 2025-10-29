@@ -14,6 +14,8 @@ dependencies:
 
   cupertino_icons: ^1.0.8
   shared_preferences: ^2.5.3
+  diacritic: ^0.1.6
+  video_player: ^2.10.0
 
 dev_dependencies:
   flutter_test:
@@ -23,5 +25,15 @@ flutter:
   uses-material-design: true
 
   assets:
-    - assets/1234.jpg
     - assets/nhac.wav
+    - assets/12345.mp4
+    - assets/banhmiheoquay.png
+    - assets/banhmitom.png
+    - assets/banhtrung.png
+    - assets/comchientrung.png
+    - assets/hamburger.png
+    - assets/mixaocarot.png
+    - assets/phobo.png
+    - assets/tomsotbo.png
+    - assets/tradao.png
+

@@ -13,7 +13,7 @@ import 'package:flutter_application_2/widgets/game/customer_card.dart';
 import 'package:flutter_application_2/widgets/game/game_stats_bar.dart';
 import 'package:flutter_application_2/widgets/game/ingredient_panel.dart';
 import 'package:flutter_application_2/widgets/game/kitchen_panel.dart';
-// Đổi tên package "flutter_application_2" nếu cần
+import 'package:video_player/video_player.dart';
 
 class GameScreen extends StatefulWidget {
   const GameScreen({super.key});
@@ -24,12 +24,11 @@ class GameScreen extends StatefulWidget {
 
 class _GameScreenState extends State<GameScreen> {
   // --- Services ---
-  // Khởi tạo các service
   final AudioService _audioService = AudioService();
   final ScoreService _scoreService = ScoreService();
+  late VideoPlayerController _videoController;
 
   // --- Game State ---
-  // Các biến trạng thái của game
   final Random _rand = Random();
   Recipe? _currentRecipe;
   final List<String> _picked = [];
@@ -37,46 +36,154 @@ class _GameScreenState extends State<GameScreen> {
   Mood _customerMood = Mood.normal;
   Timer? _orderTimer;
   int _timeLeft = 0;
+  bool _isGameOver = false;
+  bool _levelComplete = false;
+  int _mistakeCount = 0;
+
   bool _isCooking = false;
   double _cookProgress = 0.0;
   Timer? _cookProgressTimer;
 
-  // --- Lifecycle Methods ---
+  // --- CẤP ĐỘ & ĐƠN HÀNG ---
+  int _level = 1;
+  int _servedCount = 0;
+  final List<int> _levelGoals = [3, 7, 12, 18, 25];
+  List<Recipe> _orderRecipes = [];
+  final int _reduceSecondsPerLevel = 2;
+  final int _minSecondsPerDish = 5;
+
+  // --- Lifecycle ---
   @override
   void initState() {
     super.initState();
+
+    // Video nền
+    _videoController = VideoPlayerController.asset('assets/12345.mp4')
+      ..initialize().then((_) {
+        _videoController.setLooping(true);
+        _videoController.setVolume(0);
+        _videoController.play();
+        if (mounted) setState(() {});
+      });
+
+    // Start music + first order
+    _audioService.playBackgroundMusic();
+
+    // Start first order
     _spawnNextOrder();
-    _audioService.playBackgroundMusic(); // Gọi service
   }
 
   @override
   void dispose() {
-    // Dọn dẹp timer
-    _orderTimer?.cancel();
-    _cookProgressTimer?.cancel();
-    // Dọn dẹp service
+    _cancelAllTimers();
+    try {
+      _videoController.dispose();
+    } catch (_) {}
     _audioService.dispose();
-    // Tự động lưu điểm khi thoát
     _scoreService.saveScore(_score);
     super.dispose();
   }
 
-  // --- Game Logic Methods ---
-
-  void _spawnNextOrder() {
+  // --- Helper dọn timers / trạng thái ---
+  void _cancelAllTimers() {
     _orderTimer?.cancel();
+    _orderTimer = null;
     _cookProgressTimer?.cancel();
+    _cookProgressTimer = null;
+  }
+
+  /// Dừng toàn bộ game khi thua: dừng timers, audio, video (nếu cần).
+  void _endGameButKeepScreenShown() {
+    _cancelAllTimers();
+    _audioService.stopBackgroundMusic();
+    try {
+      _videoController.pause();
+    } catch (_) {}
+    setState(() {
+      _isGameOver = true;
+    });
+  }
+
+  /// Reset toàn bộ game để chơi lại (khởi tạo lại trạng thái)
+  void _resetGameFull({bool keepScore = false}) {
+    _cancelAllTimers();
+    // reset trạng thái chính
+    _picked.clear();
+    _orderRecipes.clear();
+    _currentRecipe = null;
+    _isCooking = false;
+    _cookProgress = 0.0;
+    if (!keepScore) _score = 0;
+    _level = 1;
+    _servedCount = 0;
+    _isGameOver = false;
+    _levelComplete = false;
+    // resume media
+    _audioService.playBackgroundMusic();
+    try {
+      if (!_videoController.value.isPlaying) _videoController.play();
+    } catch (_) {}
+    // spawn first order after reset
+    _spawnNextOrder(resetTimer: true);
+  }
+
+  // --- Logic chính ---
+  void _spawnNextOrder({bool resetTimer = false}) {
+    // always cancel previous order timer to avoid duplicates
+    if (resetTimer) {
+      _orderTimer?.cancel();
+      _orderTimer = null;
+    } else {
+      // defensive: if existing timer exists cancel it anyway to avoid duplicates
+      _orderTimer?.cancel();
+      _orderTimer = null;
+    }
+
+    // cancel cook timer when new order is created
+    _cookProgressTimer?.cancel();
+    _cookProgressTimer = null;
+
+    // if game over, don't spawn
+    if (_isGameOver) return;
+
+    // ✅ Quy định rõ ràng: cấp 1 -> 1 món, cấp 2 -> 2 món, cấp 3+ -> 3 món
+    int dishCount = 1;
+    if (_level == 2) dishCount = 2;
+    else if (_level >= 3) dishCount = 3;
+
+    // ✅ Lấy đúng số món từ danh sách công thức
+    final List<Recipe> pool = List<Recipe>.from(recipesPool)..shuffle(_rand);
+    final List<Recipe> selected = pool.take(dishCount).toList();
+
     setState(() {
       _isCooking = false;
       _cookProgress = 0.0;
       _picked.clear();
       _customerMood = Mood.normal;
-      _currentRecipe = recipesPool[_rand.nextInt(recipesPool.length)];
-      _timeLeft = _currentRecipe!.cookTime.inSeconds + 20;
+      _orderRecipes = selected;
+      _currentRecipe = null;
+      _levelComplete = false;
+
+      // ✅ Thời gian chọn nguyên liệu và nấu
+      int total = 0;
+      for (final r in _orderRecipes) {
+        final int base = r.cookTime.inSeconds;
+        final int reduced = base - (_level - 1) * _reduceSecondsPerLevel;
+        total += max(reduced, _minSecondsPerDish);
+      }
+      _timeLeft = total + 8;
     });
 
+    // Ensure no previous timer left
+    _orderTimer?.cancel();
+
+    // ✅ Đếm ngược thời gian
     _orderTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) {
+        t.cancel();
+        return;
+      }
+      if (_isGameOver) {
         t.cancel();
         return;
       }
@@ -91,26 +198,70 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   void _onOrderTimeout() {
+    // if was cooking, ignore (logic: timeout shouldn't fire when cooking)
     if (_isCooking) return;
+
+    // remove pending timers & penalize
+    _orderTimer?.cancel();
+    _orderTimer = null;
+
     setState(() {
       _customerMood = Mood.angry;
       _score -= 10;
     });
 
-    // Kiểm tra mounted trước khi dùng context
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Khách bỏ đi vì quá lâu! -10 điểm')),
+    // clear existing snackbars to avoid stacking
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Khách bỏ đi vì quá lâu! -10 điểm')),
+    );
+
+    // if score <= 0 => game over: stop everything and show dialog
+    if (_score <= 0) {
+      _endGameButKeepScreenShown();
+      // ensure score is not negative
+      setState(() {
+        _score = 0;
+      });
+
+      // show modal dialog (block UI); buttons: Play again or Exit
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => AlertDialog(
+          title: const Text('💀 Bạn đã thua!'),
+          content: const Text('Điểm của bạn đã quá thấp. Hãy thử lại nhé!'),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context); // đóng dialog
+                // reset toàn bộ game
+                _resetGameFull(keepScore: false);
+              },
+              child: const Text('Chơi lại'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+                Navigator.pop(context);
+              },
+              child: const Text('Thoát'),
+            ),
+          ],
+        ),
       );
+      return;
     }
+
+    // otherwise spawn next order after short delay
     Future.delayed(const Duration(milliseconds: 800), () {
-      if (!mounted) return;
-      _spawnNextOrder();
+      if (!mounted || _isGameOver) return;
+      _spawnNextOrder(resetTimer: true);
     });
   }
 
   void _togglePick(String ing) {
-    if (_isCooking) return;
+    if (_isCooking || _isGameOver) return;
     setState(() {
       if (_picked.contains(ing)) {
         _picked.remove(ing);
@@ -120,194 +271,322 @@ class _GameScreenState extends State<GameScreen> {
     });
   }
 
-  int _evaluateSelection() {
-    if (_currentRecipe == null) return 2;
-    final required = Set<String>.from(_currentRecipe!.ingredients);
-    final pickedSet = Set<String>.from(_picked);
-    if (pickedSet.containsAll(required) && pickedSet.length == required.length)
-      return 0; // Hoàn hảo
-    if (pickedSet.intersection(required).isNotEmpty &&
-        pickedSet.difference(required).isEmpty)
-      return 1; // Một phần
-    return 2; // Sai
-  }
-
   Future<void> _onCookPressed() async {
-    if (_currentRecipe == null || _isCooking) return;
+    if (_orderRecipes.isEmpty || _isCooking || _isGameOver) return;
 
     setState(() {
       _isCooking = true;
       _cookProgress = 0.0;
     });
 
-    // Timer cho thanh tiến trình
-    final totalMs = _currentRecipe!.cookTime.inMilliseconds;
+    // Gộp tất cả nguyên liệu của các món khách gọi
+    final Set<String> requiredAll = {};
+    for (final r in _orderRecipes) {
+      requiredAll.addAll(r.ingredients);
+    }
+
+    final pickedSet = Set<String>.from(_picked);
+    final bool allMatch = requiredAll.every((ing) => pickedSet.contains(ing));
+
+    // Tính thời gian nấu tổng
+    int totalCookSec = _orderRecipes.fold(0, (sum, r) {
+      final reduced = max(
+        _minSecondsPerDish,
+        r.cookTime.inSeconds - (_level - 1) * _reduceSecondsPerLevel,
+      );
+      return sum + reduced;
+    });
+
+    final int waitMs = max(0, totalCookSec * 1000);
     const tickMs = 80;
     int elapsed = 0;
+
+    // ensure previous cook timer canceled
     _cookProgressTimer?.cancel();
-    _cookProgressTimer = Timer.periodic(Duration(milliseconds: tickMs), (t) {
+    _cookProgressTimer = Timer.periodic(const Duration(milliseconds: tickMs),
+        (t) {
       elapsed += tickMs;
-      final progress = (elapsed / totalMs).clamp(0.0, 1.0);
+      final progress = waitMs == 0 ? 1.0 : elapsed / max(1, waitMs);
       if (!mounted) {
         t.cancel();
         return;
       }
-      setState(() {
-        _cookProgress = progress;
-      });
-      if (progress == 1.0) {
+      setState(() => _cookProgress = progress.clamp(0.0, 1.0));
+      if (elapsed >= waitMs) {
         t.cancel();
       }
     });
 
-    // Chờ thời gian nấu
-    await Future.delayed(_currentRecipe!.cookTime);
+    // wait for cooking to finish
+    await Future.delayed(Duration(milliseconds: waitMs));
 
-    // Đánh giá
-    final result = _evaluateSelection();
-    bool success = result == 0;
-    bool partial = result == 1;
-
+    // when done: cancel timers to be safe
     _orderTimer?.cancel();
+    _orderTimer = null;
     _cookProgressTimer?.cancel();
+    _cookProgressTimer = null;
 
     if (!mounted) return;
+
     setState(() {
       _isCooking = false;
       _cookProgress = 1.0;
-      _customerMood = success ? Mood.happy : Mood.angry;
     });
 
-    // Logic tính điểm và thông báo
-    String message;
-    if (success) {
-      _score += _currentRecipe!.score;
-      message = 'Chuẩn món! +${_currentRecipe!.score} điểm';
-    } else if (partial) {
-      final pts = (_currentRecipe!.score / 2).round();
-      _score += pts;
-      message = 'Thiếu một vài thứ: +$pts điểm';
+    if (allMatch) {
+      int totalScore = _orderRecipes.fold(0, (sum, r) => sum + r.score);
+      setState(() {
+        _score += totalScore;
+        _servedCount++;
+        _customerMood = Mood.happy;
+      });
+
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Chuẩn món! +$totalScore điểm 🎉')),
+      );
+
+      _checkLevelUp();
     } else {
-      _score -= 5;
-      message = 'Sai món! -5 điểm';
+      setState(() {
+        _score -= 12;
+        _customerMood = Mood.angry;
+      });
+
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sai nguyên liệu! -12 điểm 😡')),
+      );
+
+      // if score dropped below or equal zero after wrong cook
+      if (_score <= 0) {
+        _endGameButKeepScreenShown();
+        setState(() => _score = 0);
+        showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => AlertDialog(
+            title: const Text('💀 Bạn đã thua!'),
+            content: const Text('Điểm của bạn đã quá thấp. Hãy thử lại nhé!'),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  _resetGameFull();
+                },
+                child: const Text('Chơi lại'),
+              ),
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  Navigator.pop(context);
+                },
+                child: const Text('Thoát'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
     }
 
-    if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
-    }
+    _picked.clear();
 
-    // Chờ 1 chút rồi qua đơn mới
-    await Future.delayed(const Duration(milliseconds: 900));
+    await Future.delayed(const Duration(milliseconds: 600));
     if (!mounted) return;
-    _spawnNextOrder();
+    _spawnNextOrder(resetTimer: true);
   }
 
-  // --- Build Method ---
-  // Ráp các widget con lại với nhau
+  void _checkLevelUp() {
+    if (_level > _levelGoals.length) return;
+
+    int goal = _levelGoals[_level - 1];
+
+    // Nếu đã phục vụ đủ khách để lên cấp
+    if (_servedCount >= goal) {
+      setState(() {
+        _level++;
+        _servedCount = 0;
+        _levelComplete = true;
+      });
+
+      // pause timers to avoid overlap during dialog
+      _cancelAllTimers();
+
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => AlertDialog(
+          title: Text('🎉 Lên cấp ${_level}!'),
+          content: Text('Bạn đã phục vụ đủ $goal khách, chúc mừng lên cấp mới!'),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+                setState(() {
+                  _levelComplete = false; // reset cờ
+                });
+                _spawnNextOrder(resetTimer: true);
+              },
+              child: const Text('Tiếp tục'),
+            ),
+          ],
+        ),
+      );
+    } else {
+      // cập nhật lại thanh exp khi phục vụ 1 khách
+      setState(() {});
+    }
+  }
+
+  // --- UI ---
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.orange.shade50,
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // 🎬 Video nền
+        if (_videoController.value.isInitialized)
+          FittedBox(
+            fit: BoxFit.cover,
+            child: SizedBox(
+              width: _videoController.value.size.width,
+              height: _videoController.value.size.height,
+              child: VideoPlayer(_videoController),
+            ),
+          ),
 
-            return Column(
-              children: [
-                // === THANH TRÊN ===
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 10,
-                  ),
-                  color: Colors.orange.shade700,
-                  child: Row(
-                    children: [
-                      // Thẻ khách hàng
-                      CustomerCard(
-                        mood: _customerMood,
-                        recipeName: _currentRecipe?.name ?? '-',
-                        recipeIngredients:
-                            _currentRecipe?.ingredients.join(" + ") ?? "-",
-                        width: width * 0.35, // Chiều rộng linh hoạt
+        // 🧡 Lớp giao diện game
+        Scaffold(
+          backgroundColor: Colors.transparent,
+          body: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                return Column(
+                  children: [
+                    // === THANH TRÊN ===
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      color: Colors.transparent,
+                      child: Row(
+                        children: [
+                          CustomerCard(
+                            mood: _customerMood,
+                            recipeName: _orderRecipes.isNotEmpty
+                                ? _orderRecipes.map((r) => r.name).join(" + ")
+                                : "-",
+                            recipeIngredients: _orderRecipes.isNotEmpty
+                                ? _orderRecipes.map((r) => r.ingredients.join(" + ")).join(" | ")
+                                : "-",
+                            width: width * 0.35,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: GameStatsBar(
+                              score: _score,
+                              level: _level,
+                              timeLeft: _timeLeft,
+                              isMusicOn: _audioService.isMusicOn,
+                              onMusicToggle: () {
+                                _audioService.toggleMusic();
+                                setState(() {});
+                              },
+                              onSkip: () {
+                                // skip: spawn next order and ensure timers handled
+                                _spawnNextOrder(resetTimer: true);
+                              },
+                              onReset: () {
+                                // Reset button: reset score and spawn next order (like trước)
+                                _cancelAllTimers();
+                                setState(() {
+                                  _score = 0;
+                                });
+                                _resetGameFull();
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      // Thanh điểm số & nút
-                      Expanded(
-                        child: GameStatsBar(
-                          score: _score,
-                          timeLeft: _timeLeft,
-                          isMusicOn: _audioService.isMusicOn,
-                          onMusicToggle: () {
-                            _audioService.toggleMusic();
-                            setState(() {}); // Cập nhật lại icon
-                          },
-                          onSkip: _spawnNextOrder,
-                          onReset: () {
-                            setState(() => _score = 0);
-                            _spawnNextOrder();
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                    ),
 
-                // === KHU VỰC CHƠI CHÍNH ===
-                Expanded(
-                  child: Row(
-                    children: [
-                      // Gian bếp (bên trái)
-                      Expanded(
-                        flex: 3,
-                        child: KitchenPanel(
-                          recipe: _currentRecipe,
-                          cookProgress: _cookProgress,
-                          isCooking: _isCooking,
-                          onCookPressed: _onCookPressed,
-                        ),
-                      ),
-                      // Đường ngăn cách
-                      Container(width: 2, color: Colors.orange.shade100),
-                      // Khung nguyên liệu (bên phải)
-                      Expanded(
-                        flex: 3,
-                        child: IngredientPanel(
-                          ingredientCatalog: ingredientCatalog,
-                          pickedIngredients: _picked,
-                          onTogglePick: _togglePick,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                    // === THANH TIẾN TRÌNH ===
+                    // === THANH TIẾN TRÌNH (NHỎ GỌN DƯỚI NÚT) ===
+Padding(
+  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+  child: ClipRRect(
+    borderRadius: BorderRadius.circular(10),
+    child: LinearProgressIndicator(
+      value: (_level <= _levelGoals.length)
+          ? (_servedCount / _levelGoals[_level - 1]).clamp(0.0, 1.0)
+          : 1.0,
+      backgroundColor: Colors.white.withValues(alpha: 0.2),
+      color: Colors.lightGreenAccent.shade400,
+      minHeight: 6, // mảnh hơn
+    ),
+  ),
+),
+Center(
+  child: Text(
+    'Cấp $_level: $_servedCount / ${_levelGoals[_level - 1]} khách',
+    style: const TextStyle(
+      fontSize: 12,
+      color: Colors.white,
+      fontStyle: FontStyle.italic,
+    ),
+  ),
+),
+const SizedBox(height: 4),
 
-                // === THANH HƯỚNG DẪN (DƯỚI CÙNG) ===
-                Container(
-                  color: Colors.orange.shade100,
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 8,
-                    horizontal: 16,
-                  ),
-                  child: Row(
-                    children: const [
-                      Icon(Icons.info_outline, size: 18),
-                      SizedBox(width: 8),
-                      Expanded(
-                        child: Text('Chọn nguyên liệu rồi nhấn COOK để nấu.'),
+
+                    // === KHU VỰC BẾP ===
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: KitchenPanel(
+                              recipe: _orderRecipes.isNotEmpty ? _orderRecipes.first : null,
+                              orderRecipes: _orderRecipes,
+                              cookProgress: _cookProgress,
+                              isCooking: _isCooking,
+                              onCookPressed: _onCookPressed,
+                            ),
+                          ),
+                          Expanded(
+                            flex: 3,
+                            child: IngredientPanel(
+                              ingredientCatalog: ingredientCatalog,
+                              pickedIngredients: _picked,
+                              onTogglePick: _togglePick,
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
-              ],
-            );
-          },
+                    ),
+
+                    // === THANH THÔNG TIN ===
+                    Container(
+                      color: Colors.orange.shade100.withOpacity(0.9),
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+                      child: Row(
+                        children: const [
+                          Icon(Icons.info_outline, size: 18),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text('Chọn nguyên liệu rồi nhấn COOK để nấu.'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
         ),
-      ),
+      ],
     );
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 class GameStatsBar extends StatelessWidget {
   final int score;
+  final int level;
   final int timeLeft;
   final bool isMusicOn;
   final VoidCallback onMusicToggle;
@@ -12,6 +13,7 @@ class GameStatsBar extends StatelessWidget {
   const GameStatsBar({
     super.key,
     required this.score,
+    required this.level,
     required this.timeLeft,
     required this.isMusicOn,
     required this.onMusicToggle,
@@ -31,6 +33,8 @@ class GameStatsBar extends StatelessWidget {
           ),
           onPressed: onMusicToggle,
         ),
+        _buildStatBox('Cấp độ', '$level'),
+const SizedBox(width: 12),
         _buildStatBox('Điểm', '$score'),
         const SizedBox(width: 12),
         _buildStatBox('Thời gian', '$timeLeft s'),
